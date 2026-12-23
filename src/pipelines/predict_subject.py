@@ -12,8 +12,8 @@ from src.alignment.shared_space import SharedSpaceBuilder
 from src.data.load_atlas import atlas_utilization_summary
 from src.data.nsd_loader import NSDFeatures, NSDSubjectData
 from src.evaluation.metrics import (
-    noise_ceiling_split_half,
     pattern_correlation,
+    split_half_reliability,
     two_vs_two_accuracy,
     voxelwise_correlation,
 )
@@ -115,20 +115,26 @@ def _compute_noise_ceiling_and_reliability_metrics(
 ) -> dict:
     """
     Compute split-half noise ceiling and reliability-stratified summary metrics.
+
+    The thresholds apply to the reliability (a share of variance). The reported
+    noise ceiling is its square root, in the same units as the voxel
+    correlations. The "nc_ge" metric keys refer to the reliability threshold and
+    keep their name so that they stay comparable with earlier outputs.
     """
     if subject.test_fmri_trials is None:
         return {}
 
-    nc = noise_ceiling_split_half(
+    reliability = split_half_reliability(
         np.array(subject.test_fmri_trials, dtype=np.float32),
         subject.test_trial_labels,
     )
+    nc = np.sqrt(reliability)
     out: dict[str, float | int] = {
         "noise_ceiling_median": float(np.median(nc)),
         "noise_ceiling_mean": float(np.mean(nc)),
     }
     for thr in reliability_thresholds:
-        mask = nc >= thr
+        mask = reliability >= thr
         key = _threshold_key(thr)
         out[f"n_voxels_nc_ge_{key}"] = int(mask.sum())
         if not np.any(mask):
@@ -585,6 +591,8 @@ def predict_few_shot(
         "support_strategy": support_strategy,
         "n_support_candidates": int(support_candidates.size),
         "n_support_pool": int(support_pool_rows.size),
+        "k_global": int(builder.k_global),
+        "alignment_underdetermined": bool(actual_shots <= int(builder.k_global)),
         "fine_tune": fine_tune,
         "mode": "few_shot",
     }
@@ -640,7 +648,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--reliability-thresholds",
         default="0.0,0.1,0.3",
-        help="Comma-separated NC thresholds for stratified metrics.",
+        help="Comma-separated split-half reliability thresholds for stratified metrics.",
     )
     parser.add_argument("--output-dir", default="outputs/predictions")
     args = parser.parse_args()

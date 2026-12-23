@@ -1,11 +1,10 @@
 # Predicting Task Activation from Resting State Data — Configuration
 
 # Data
+# Data folders are command-line options; NSD_SHARED_DATA_ROOT sets the raw data default.
 subjects:
   train: [1, 2, 3, 4, 5, 6]
   test: [7]
-data_root: "."
-raw_data_root: "/scratch_shared/rothermm/brain-diffuser/data"
 output_root: "outputs"
 
 # Analysis mask
@@ -19,12 +18,9 @@ analysis_mask:
   use_common_labels: true
 
 # Feature extraction
+# Model variants, batch size and device are set in src/data/prepare_features.py.
 features:
   type: "clip"  # clip, dinov2, clip_dinov2, vgg16
-  clip_model: "ViT-L/14"
-  dinov2_model: "dinov2_vitl14"
-  batch_size: 64
-  device: "cuda"
 
 # Reproducibility
 random_seed: 42
@@ -51,42 +47,28 @@ rest_preprocessing:
 
 # Alignment
 alignment:
+  # Upper limit. The number used is at most (common parcels - 1): 33 with the
+  # 34 combined_rois parcels, so values above 33 change nothing there.
   n_components: 50
   min_k: 10
   connectivity_mode: "parcellation"  # parcellation (REQUIRED for zero-shot) or voxel_correlation
   experiment_mode: "hybrid_cha"  # strict_rest_cha, hybrid_cha, mixed_connectivity
   atlas_type: "combined_rois"  # kastner, combined_rois, schaefer400
-  atlas_harmonize: "intersection"
   min_voxels_per_parcel: 10
   min_labeled_fraction_warn: 0.5
   ensemble_method: "average"
   max_iters: 10
   tol: 1.0e-5
 
-# Compute policy
-compute:
-  dtype: "float32"
-  use_randomized_svd: true
-  randomized_svd_oversampling: 10
-  memmap_threshold_gb: 2.0
-
 # Encoding
 encoding:
-  model_type: "ridge"
   ridge_alpha: 100.0
-  # Neural encoder (stretch goal)
-  hidden_dim: 2048
-  dropout: 0.3
-  learning_rate: 1.0e-4
-  epochs: 100
-  batch_size: 256
 
 # Evaluation
 evaluation:
-  metrics: ["voxelwise_correlation", "pattern_correlation", "two_vs_two"]
-  noise_ceiling_method: "split_half"
+  # Split-half reliability (share of variance), not the noise ceiling, which is
+  # its square root. 0.1 and 0.3 correspond to ceilings of r = 0.32 and 0.55.
   reliability_thresholds: [0.0, 0.1, 0.3]  # all, reliable, high-SNR
-  nc_floor: 0.1  # floor for normalized performance ratio
   fixed_eval_size: 250  # held-out rows fixed across N_shots and seeds
   eval_split_seed: 42
   fewshot_shots: [0, 10, 25, 50, 100, 250, 500, 750]

@@ -17,6 +17,7 @@ from src.alignment.utils import (
     compute_global_k,
     compute_svd_basis,
     procrustes_align,
+    procrustes_align_with_fallback,
 )
 
 logger = logging.getLogger(__name__)
@@ -274,6 +275,10 @@ class SharedSpaceBuilder:
         """
         Align a new subject using REST + shared task responses (few-shot).
 
+        With no more shots than components, the task responses cannot determine
+        the whole rotation. The undetermined directions are then taken from the
+        REST fingerprint alignment, as in zero-shot.
+
         Args:
             rest_runs: list of (T, V_new) REST arrays
             task_fmri_shared: (N_shot, V_new) responses to shot stimuli
@@ -327,7 +332,31 @@ class SharedSpaceBuilder:
                 "the shot stimuli correspond to the first rows of template_Z."
             )
 
-        R_new = procrustes_align(Z_new, template_rows)
+        n_shots, k = Z_new.shape
+        if n_shots > k:
+            R_new = procrustes_align(Z_new, template_rows)
+        elif self.template_fingerprint is not None:
+            logger.warning(
+                "Few-shot alignment: %d images cannot determine a rotation of %d "
+                "components; using the REST fingerprint for the remaining directions.",
+                n_shots,
+                k,
+            )
+            R_new = procrustes_align_with_fallback(
+                Z_new,
+                template_rows,
+                fallback_source=C_new @ P_new,
+                fallback_target=self.template_fingerprint,
+            )
+        else:
+            logger.warning(
+                "Few-shot alignment: %d images cannot determine a rotation of %d "
+                "components, and there is no fingerprint template to fall back on. "
+                "The result is not unique.",
+                n_shots,
+                k,
+            )
+            R_new = procrustes_align(Z_new, template_rows)
 
         return P_new, R_new
 

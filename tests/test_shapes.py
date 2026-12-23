@@ -2,17 +2,25 @@
 Unit tests: matrix shape contracts through the pipeline.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 from src.alignment.rest_preprocessing import compute_rest_connectivity
-from src.alignment.utils import compute_svd_basis, procrustes_align
+from src.alignment.utils import (
+    compute_svd_basis,
+    procrustes_align,
+    procrustes_align_with_fallback,
+)
 from src.evaluation.metrics import (
     noise_ceiling_split_half,
     pattern_correlation,
+    split_half_reliability,
     voxelwise_correlation,
 )
 from src.models.encoding import SharedSpaceEncoder
+from src.pipelines.predict_subject import _compute_noise_ceiling_and_reliability_metrics
 
 
 class TestSVDBasis:
@@ -50,6 +58,14 @@ class TestSVDBasis:
         np.testing.assert_allclose(PtP, np.eye(P.shape[1]), atol=1e-4)
 
 
+    def test_logged_explained_variance_counts_dropped_components(self, caplog):
+        """With equal singular values, 10 of 40 kept components explain 1/40 each."""
+        C = np.linalg.qr(np.random.RandomState(0).randn(200, 40))[0].T
+        with caplog.at_level("INFO", logger="src.alignment.utils"):
+            compute_svd_basis(C, n_components=10, min_k=5)
+        assert "explained variance ratio top-3: [0.025 0.025 0.025]" in caplog.text
+
+
 class TestProcrustes:
     def test_rotation_orthogonal(self):
         """R @ R.T ≈ I."""
@@ -73,6 +89,49 @@ class TestProcrustes:
         target = np.random.randn(100, 2).astype(np.float32)
         with pytest.raises(ValueError, match="constant"):
             procrustes_align(source, target)
+
+
+class TestProcrustesFewRows:
+    """k = 20 components; the fallback pair stands in for the REST fingerprint."""
+
+    k = 20
+
+    def _data(self, n_rows, noise=0.0, seed=0):
+        rng = np.random.RandomState(seed)
+        R_true = np.linalg.qr(rng.randn(self.k, self.k))[0]
+        source = rng.randn(n_rows, self.k)
+        target = source @ R_true + noise * rng.randn(n_rows, self.k)
+        fb_source = rng.randn(60, self.k)
+        fb_target = fb_source @ R_true + noise * rng.randn(60, self.k)
+        return source, target, fb_source, fb_target, R_true
+
+    def test_enough_rows_matches_plain_procrustes(self):
+        source, target, fb_source, fb_target, _ = self._data(self.k + 1, noise=0.5)
+        np.testing.assert_array_equal(
+            procrustes_align_with_fallback(source, target, fb_source, fb_target),
+            procrustes_align(source, target),
+        )
+
+    @pytest.mark.parametrize("n_rows", [1, 2, 10, 20])
+    def test_too_few_rows_recovers_rotation(self, n_rows):
+        source, target, fb_source, fb_target, R_true = self._data(n_rows)
+        R = procrustes_align_with_fallback(source, target, fb_source, fb_target)
+        np.testing.assert_allclose(R @ R.T, np.eye(self.k), atol=1e-5)
+        np.testing.assert_allclose(R, R_true, atol=1e-5)
+
+    def test_too_few_rows_is_stable_under_tiny_changes(self):
+        source, target, fb_source, fb_target, _ = self._data(10, noise=0.3)
+        jitter = 1e-6 * np.random.RandomState(1).randn(*source.shape)
+
+        plain = np.linalg.norm(
+            procrustes_align(source, target) - procrustes_align(source + jitter, target)
+        )
+        fixed = np.linalg.norm(
+            procrustes_align_with_fallback(source, target, fb_source, fb_target)
+            - procrustes_align_with_fallback(source + jitter, target, fb_source, fb_target)
+        )
+        assert plain > 1.0
+        assert fixed < 1e-3
 
 
 class TestConnectivity:
@@ -171,3 +230,38 @@ class TestMetrics:
         assert nc.shape == (V,)
         assert np.all(nc >= 0)
         assert np.all(nc <= 1)
+
+    def test_noise_ceiling_matches_perfect_model(self):
+        """The ceiling is the r a perfect model reaches, not the reliability."""
+        rng = np.random.RandomState(0)
+        n_stim, n_trials, V = 1000, 4, 300
+        signal = rng.randn(n_stim, V)
+        labels = np.repeat(np.arange(n_stim), n_trials)
+        trials = (signal[labels] + 2.5 * rng.randn(n_stim * n_trials, V)).astype(np.float32)
+        averaged = trials.reshape(n_stim, n_trials, V).mean(axis=1)
+
+        perfect_r = np.median(voxelwise_correlation(averaged, signal))
+        ceiling = np.median(noise_ceiling_split_half(trials, labels))
+        reliability = np.median(split_half_reliability(trials, labels))
+
+        assert ceiling == pytest.approx(perfect_r, abs=0.02)
+        assert reliability == pytest.approx(perfect_r**2, abs=0.02)
+
+    def test_reliability_thresholds_apply_to_reliability(self):
+        """Ceiling is reported in r units; voxel subsets are cut on reliability."""
+        rng = np.random.RandomState(1)
+        n_stim, V = 200, 80
+        signal = rng.randn(n_stim, V)
+        labels = np.repeat(np.arange(n_stim), 4)
+        noise = np.linspace(0.5, 6.0, V)
+        trials = (signal[labels] + noise * rng.randn(n_stim * 4, V)).astype(np.float32)
+        subject = SimpleNamespace(test_fmri_trials=trials, test_trial_labels=labels)
+
+        out = _compute_noise_ceiling_and_reliability_metrics(
+            subject, np.zeros(V, dtype=np.float32), [0.0, 0.3]
+        )
+
+        reliability = split_half_reliability(trials, labels)
+        assert out["n_voxels_nc_ge_0_3"] == int((reliability >= 0.3).sum())
+        assert 0 < out["n_voxels_nc_ge_0_3"] < V
+        assert out["noise_ceiling_median"] == pytest.approx(np.median(np.sqrt(reliability)))

@@ -2,6 +2,7 @@
 Ablation experiments: few-shot sweep, n_components, feature types.
 """
 
+import argparse
 import csv
 import json
 import logging
@@ -197,6 +198,55 @@ def run_fewshot_ablation(
     return all_results
 
 
+def _feature_sweep_row(
+    feature_type: str,
+    model_dir: str,
+    result: dict[int, dict],
+) -> dict[str, float | int | str]:
+    """
+    Summarize one backbone for the sweep table.
+
+    The headline few-shot number uses the largest configured number of shots,
+    which is fixed before looking at any score. Picking the best-scoring number
+    on the evaluation stimuli would make the reported gain too good. The score
+    for every number of shots is included as median_r_n<N>.
+    """
+    zero_metrics = result.get(0, {})
+    zero_median = float(zero_metrics.get("median_r", np.nan))
+    row: dict[str, float | int | str] = {
+        "feature_type": feature_type,
+        "model_dir": model_dir,
+        "zero_shot_median_r": zero_median,
+    }
+    if zero_metrics.get("repeats"):
+        zero_sample = zero_metrics["repeats"][0]
+        for key in sorted(zero_sample):
+            if key.startswith("median_r_nc_ge_"):
+                row[f"zero_{key}"] = float(zero_sample[key])
+
+    shots = sorted(int(n) for n in result if int(n) > 0)
+    for n_shots in shots:
+        row[f"median_r_n{n_shots}"] = float(result[n_shots].get("median_r", np.nan))
+    if not shots:
+        return row
+
+    headline_n = shots[-1]
+    headline = result[headline_n]
+    headline_median = float(headline.get("median_r", np.nan))
+    row["fewshot_n"] = headline_n
+    row["fewshot_median_r"] = headline_median
+    row["delta_fewshot_minus_zero"] = headline_median - zero_median
+
+    repeats = headline.get("repeats", [])
+    if repeats:
+        # Fewer images than requested are used when the support pool is smaller.
+        row["fewshot_n_used"] = int(repeats[0].get("n_shots", headline_n))
+        for key in sorted(repeats[0]):
+            if key.startswith("median_r_nc_ge_"):
+                row[f"fewshot_{key}"] = float(np.mean([m[key] for m in repeats if key in m]))
+    return row
+
+
 def run_feature_backbone_sweep(
     feature_types: list[str],
     test_sub: int,
@@ -269,43 +319,7 @@ def run_feature_backbone_sweep(
             )
         sweep_results[feature_type] = result
 
-        zero_metrics = result.get(0, {})
-        best_n = None
-        best_median = -np.inf
-        for n_shots, vals in result.items():
-            if int(n_shots) <= 0:
-                continue
-            score = float(vals.get("median_r", np.nan))
-            if np.isfinite(score) and score > best_median:
-                best_median = score
-                best_n = int(n_shots)
-
-        row = {
-            "feature_type": feature_type,
-            "model_dir": feature_model_dir,
-            "zero_shot_median_r": float(zero_metrics.get("median_r", np.nan)),
-            "best_fewshot_n": int(best_n) if best_n is not None else -1,
-            "best_fewshot_median_r": float(best_median) if np.isfinite(best_median) else float("nan"),
-            "delta_best_minus_zero": (
-                float(best_median - float(zero_metrics.get("median_r", np.nan)))
-                if best_n is not None and np.isfinite(best_median)
-                else float("nan")
-            ),
-        }
-        if zero_metrics.get("repeats"):
-            zero_sample = zero_metrics["repeats"][0]
-            for key in sorted(zero_sample):
-                if key.startswith("median_r_nc_ge_"):
-                    row[f"zero_{key}"] = float(zero_sample[key])
-        if best_n is not None and result[best_n].get("repeats"):
-            best_vals = [float(m["median_r"]) for m in result[best_n]["repeats"] if "median_r" in m]
-            if best_vals:
-                row["best_fewshot_median_r_across_repeats"] = float(np.median(best_vals))
-            best_sample = result[best_n]["repeats"][0]
-            for key in sorted(best_sample):
-                if key.startswith("median_r_nc_ge_"):
-                    row[f"best_{key}"] = float(best_sample[key])
-        summary_rows.append(row)
+        summary_rows.append(_feature_sweep_row(feature_type, feature_model_dir, result))
 
     with open(os.path.join(output_dir, "feature_backbone_sweep.json"), "w") as f:
         json.dump(sweep_results, f, indent=2)
@@ -339,21 +353,20 @@ def _assert_model_artifacts_parcellation(
         )
 
 
-if __name__ == "__main__":
-    import argparse
-
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run ablation experiments")
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--model-dir", default="outputs/shared_space")
     parser.add_argument("--data-root", default="processed_data")
     parser.add_argument("--output-dir", default="outputs/ablations")
-    parser.add_argument("--n-bootstrap", type=int, default=5000)
-    parser.add_argument("--ci-level", type=float, default=95.0)
-    parser.add_argument("--n-permutations", type=int, default=10000)
-    parser.add_argument("--permutation-metric", default="median_r")
-    parser.add_argument("--permutation-reference-condition", type=int, default=0)
-    parser.add_argument("--fdr-alpha", type=float, default=0.05)
+    # Options that also exist in the config default to None, so that any value
+    # typed on the command line wins, including one equal to the usual default.
+    parser.add_argument("--n-bootstrap", type=int, default=None)
+    parser.add_argument("--ci-level", type=float, default=None)
+    parser.add_argument("--n-permutations", type=int, default=None)
+    parser.add_argument("--permutation-metric", default=None)
+    parser.add_argument("--permutation-reference-condition", type=int, default=None)
+    parser.add_argument("--fdr-alpha", type=float, default=None)
     parser.add_argument(
         "--feature-types",
         default="",
@@ -364,37 +377,62 @@ if __name__ == "__main__":
     )
     parser.add_argument("--disable-feature-sweep", action="store_true")
     parser.add_argument("--disable-fixed-eval-split", action="store_true")
-    parser.add_argument("--fixed-eval-size", type=int, default=250)
-    parser.add_argument("--eval-split-seed", type=int, default=42)
+    parser.add_argument("--fixed-eval-size", type=int, default=None)
+    parser.add_argument("--eval-split-seed", type=int, default=None)
     parser.add_argument(
         "--reliability-thresholds",
-        default="0.0,0.1,0.3",
-        help="Comma-separated NC thresholds for stratified metrics.",
+        default=None,
+        help="Comma-separated split-half reliability thresholds for stratified metrics.",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def _resolve_eval_settings(args: argparse.Namespace, config: dict) -> dict:
+    """Resolve evaluation settings: command line first, then config, then default."""
+    eval_cfg = config.get("evaluation", {})
+    stats_cfg = eval_cfg.get("statistics", {})
+
+    def pick(cli_value, cfg: dict, key: str, default):
+        return cli_value if cli_value is not None else cfg.get(key, default)
+
+    thresholds = (
+        [x.strip() for x in args.reliability_thresholds.split(",") if x.strip() != ""]
+        if args.reliability_thresholds is not None
+        else eval_cfg.get("reliability_thresholds", [0.0, 0.1, 0.3])
+    )
+    return {
+        "n_bootstrap": int(pick(args.n_bootstrap, stats_cfg, "n_bootstrap", 5000)),
+        "ci_level": float(pick(args.ci_level, stats_cfg, "ci_level", 95.0)),
+        "n_permutations": int(pick(args.n_permutations, stats_cfg, "n_permutations", 10000)),
+        "permutation_metric": str(
+            pick(args.permutation_metric, stats_cfg, "permutation_metric", "median_r")
+        ),
+        "permutation_reference_condition": int(
+            pick(
+                args.permutation_reference_condition,
+                stats_cfg,
+                "permutation_reference_condition",
+                0,
+            )
+        ),
+        "fdr_alpha": float(pick(args.fdr_alpha, stats_cfg, "fdr_alpha", 0.05)),
+        "fixed_eval_size": int(pick(args.fixed_eval_size, eval_cfg, "fixed_eval_size", 250)),
+        "eval_split_seed": int(
+            pick(args.eval_split_seed, eval_cfg, "eval_split_seed", config.get("random_seed", 42))
+        ),
+        "reliability_thresholds": [float(x) for x in thresholds],
+    }
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    args = _build_parser().parse_args()
 
     with open(args.config) as f:
         config = yaml.safe_load(f)
 
-    stats_cfg = config.get("evaluation", {}).get("statistics", {})
     eval_cfg = config.get("evaluation", {})
     use_fixed_eval_split = not args.disable_fixed_eval_split
-    fixed_eval_size = (
-        args.fixed_eval_size
-        if args.fixed_eval_size != 250
-        else int(eval_cfg.get("fixed_eval_size", 250))
-    )
-    eval_split_seed = (
-        args.eval_split_seed
-        if args.eval_split_seed != 42
-        else int(eval_cfg.get("eval_split_seed", config.get("random_seed", 42)))
-    )
-    if args.reliability_thresholds != "0.0,0.1,0.3":
-        reliability_thresholds = [
-            float(x.strip()) for x in args.reliability_thresholds.split(",") if x.strip() != ""
-        ]
-    else:
-        reliability_thresholds = [float(x) for x in eval_cfg.get("reliability_thresholds", [0.0, 0.1, 0.3])]
 
     default_feature = str(config["features"]["type"])
     config_feature_types = eval_cfg.get("feature_backbones")
@@ -436,16 +474,8 @@ if __name__ == "__main__":
         n_repeats=config.get("fewshot_n_repeats", 5),
         base_seed=config.get("random_seed", 42),
         data_root=args.data_root,
-        n_bootstrap=args.n_bootstrap if args.n_bootstrap != 5000 else int(stats_cfg.get("n_bootstrap", 5000)),
-        ci_level=args.ci_level if args.ci_level != 95.0 else float(stats_cfg.get("ci_level", 95.0)),
-        n_permutations=args.n_permutations if args.n_permutations != 10000 else int(stats_cfg.get("n_permutations", 10000)),
-        permutation_metric=args.permutation_metric if args.permutation_metric != "median_r" else str(stats_cfg.get("permutation_metric", "median_r")),
-        permutation_reference_condition=args.permutation_reference_condition if args.permutation_reference_condition != 0 else int(stats_cfg.get("permutation_reference_condition", 0)),
-        fdr_alpha=args.fdr_alpha if args.fdr_alpha != 0.05 else float(stats_cfg.get("fdr_alpha", 0.05)),
         use_fixed_eval_split=use_fixed_eval_split,
-        fixed_eval_size=fixed_eval_size,
-        eval_split_seed=eval_split_seed,
-        reliability_thresholds=reliability_thresholds,
+        **_resolve_eval_settings(args, config),
     )
 
     primary_model_dir = model_dirs[primary_feature]
