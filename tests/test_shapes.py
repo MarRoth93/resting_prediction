@@ -2,6 +2,8 @@
 Unit tests: matrix shape contracts through the pipeline.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -10,9 +12,11 @@ from src.alignment.utils import compute_svd_basis, procrustes_align
 from src.evaluation.metrics import (
     noise_ceiling_split_half,
     pattern_correlation,
+    split_half_reliability,
     voxelwise_correlation,
 )
 from src.models.encoding import SharedSpaceEncoder
+from src.pipelines.predict_subject import _compute_noise_ceiling_and_reliability_metrics
 
 
 class TestSVDBasis:
@@ -171,3 +175,38 @@ class TestMetrics:
         assert nc.shape == (V,)
         assert np.all(nc >= 0)
         assert np.all(nc <= 1)
+
+    def test_noise_ceiling_matches_perfect_model(self):
+        """The ceiling is the r a perfect model reaches, not the reliability."""
+        rng = np.random.RandomState(0)
+        n_stim, n_trials, V = 1000, 4, 300
+        signal = rng.randn(n_stim, V)
+        labels = np.repeat(np.arange(n_stim), n_trials)
+        trials = (signal[labels] + 2.5 * rng.randn(n_stim * n_trials, V)).astype(np.float32)
+        averaged = trials.reshape(n_stim, n_trials, V).mean(axis=1)
+
+        perfect_r = np.median(voxelwise_correlation(averaged, signal))
+        ceiling = np.median(noise_ceiling_split_half(trials, labels))
+        reliability = np.median(split_half_reliability(trials, labels))
+
+        assert ceiling == pytest.approx(perfect_r, abs=0.02)
+        assert reliability == pytest.approx(perfect_r**2, abs=0.02)
+
+    def test_reliability_thresholds_apply_to_reliability(self):
+        """Ceiling is reported in r units; voxel subsets are cut on reliability."""
+        rng = np.random.RandomState(1)
+        n_stim, V = 200, 80
+        signal = rng.randn(n_stim, V)
+        labels = np.repeat(np.arange(n_stim), 4)
+        noise = np.linspace(0.5, 6.0, V)
+        trials = (signal[labels] + noise * rng.randn(n_stim * 4, V)).astype(np.float32)
+        subject = SimpleNamespace(test_fmri_trials=trials, test_trial_labels=labels)
+
+        out = _compute_noise_ceiling_and_reliability_metrics(
+            subject, np.zeros(V, dtype=np.float32), [0.0, 0.3]
+        )
+
+        reliability = split_half_reliability(trials, labels)
+        assert out["n_voxels_nc_ge_0_3"] == int((reliability >= 0.3).sum())
+        assert 0 < out["n_voxels_nc_ge_0_3"] < V
+        assert out["noise_ceiling_median"] == pytest.approx(np.median(np.sqrt(reliability)))

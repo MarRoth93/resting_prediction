@@ -121,24 +121,27 @@ def two_vs_two_accuracy(
     return correct / n_pairs
 
 
-def noise_ceiling_split_half(
+def split_half_reliability(
     trial_fmri: np.ndarray,
     trial_labels: np.ndarray,
 ) -> np.ndarray:
     """
-    Compute noise ceiling via split-half correlation with Spearman-Brown correction.
+    Reliability of the trial-averaged response, from an odd/even split.
 
     For each stimulus with >= 2 trials, split into odd/even,
-    compute average per split, correlate across splits.
+    compute average per split, correlate across splits, and apply the
+    Spearman-Brown correction to get the reliability of the full average.
+
+    Reliability is a share of variance (signal / total), not a correlation a
+    model can reach. See noise_ceiling_split_half for that.
 
     Args:
         trial_fmri: (N_trials, V) individual trial betas
         trial_labels: (N_trials,) stimulus index per trial
 
     Returns:
-        (V,) noise ceiling in correlation units
+        (V,) reliability in [0, 1]
     """
-    V = trial_fmri.shape[1]
     label_counts = Counter(trial_labels)
 
     # Only stimuli with >= 2 trials
@@ -162,9 +165,29 @@ def noise_ceiling_split_half(
 
     # Spearman-Brown correction: r_full = 2*r_half / (1 + r_half)
     r_half = np.clip(r_half, -0.999, 0.999)
-    nc = 2 * r_half / (1 + np.abs(r_half))
+    reliability = 2 * r_half / (1 + np.abs(r_half))
 
-    return np.clip(nc, 0, 1).astype(np.float32)
+    return np.clip(reliability, 0, 1).astype(np.float32)
+
+
+def noise_ceiling_split_half(
+    trial_fmri: np.ndarray,
+    trial_labels: np.ndarray,
+) -> np.ndarray:
+    """
+    Highest correlation a perfect model can reach with the trial average.
+
+    This is the square root of split_half_reliability: the model predicts the
+    noise-free signal, so only the measured side of the correlation is noisy.
+
+    Args:
+        trial_fmri: (N_trials, V) individual trial betas
+        trial_labels: (N_trials,) stimulus index per trial
+
+    Returns:
+        (V,) noise ceiling in correlation units
+    """
+    return np.sqrt(split_half_reliability(trial_fmri, trial_labels))
 
 
 def normalized_performance(
@@ -192,20 +215,20 @@ def normalized_performance(
 
 
 def get_reliable_voxels(
-    noise_ceiling: np.ndarray,
+    reliability: np.ndarray,
     threshold: float = 0.1,
 ) -> np.ndarray:
     """
-    Return boolean mask of voxels exceeding noise ceiling threshold.
+    Return boolean mask of voxels at or above a reliability threshold.
 
     Args:
-        noise_ceiling: (V,) NC values
-        threshold: minimum NC value
+        reliability: (V,) values from split_half_reliability
+        threshold: minimum reliability
 
     Returns:
         (V,) boolean mask
     """
-    return noise_ceiling >= threshold
+    return reliability >= threshold
 
 
 def roi_evaluation(
