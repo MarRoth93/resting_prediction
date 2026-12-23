@@ -211,6 +211,7 @@ What happens:
 What it means:
 - allow a small number of shared stimuli from the held-out subject
 - use those examples to adapt or refine prediction
+- with no more images than alignment components, the images alone cannot determine the alignment; the missing directions come from the resting-state fingerprint, as in zero-shot
 
 Why it exists:
 - zero-shot tests pure cross-subject transfer
