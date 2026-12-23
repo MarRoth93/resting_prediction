@@ -108,8 +108,10 @@ def compute_svd_basis(
     P = Vt.T.astype(np.float32)
     P = column_sign_fix(P)
 
+    # Divide by the total over all components, not only the kept ones.
+    total_variance = float(np.sum(np.square(C, dtype=np.float64)))
     logger.info(f"SVD basis: ({V}, {k_actual}), explained variance ratio top-3: "
-                f"{(S[:3]**2 / (S**2).sum())}")
+                f"{S[:3]**2 / total_variance}")
 
     return P
 

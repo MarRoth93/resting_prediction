@@ -54,6 +54,14 @@ class TestSVDBasis:
         np.testing.assert_allclose(PtP, np.eye(P.shape[1]), atol=1e-4)
 
 
+    def test_logged_explained_variance_counts_dropped_components(self, caplog):
+        """With equal singular values, 10 of 40 kept components explain 1/40 each."""
+        C = np.linalg.qr(np.random.RandomState(0).randn(200, 40))[0].T
+        with caplog.at_level("INFO", logger="src.alignment.utils"):
+            compute_svd_basis(C, n_components=10, min_k=5)
+        assert "explained variance ratio top-3: [0.025 0.025 0.025]" in caplog.text
+
+
 class TestProcrustes:
     def test_rotation_orthogonal(self):
         """R @ R.T ≈ I."""
