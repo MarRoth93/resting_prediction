@@ -43,6 +43,58 @@ def procrustes_align(
     return (U @ Vt).astype(np.float32)
 
 
+def procrustes_align_with_fallback(
+    source: np.ndarray,
+    target: np.ndarray,
+    fallback_source: np.ndarray,
+    fallback_target: np.ndarray,
+) -> np.ndarray:
+    """
+    Procrustes that stays well defined when there are too few rows.
+
+    After centering, N rows span at most N - 1 directions. With N <= k the
+    remaining directions of the k x k rotation are not determined by
+    source/target, and plain Procrustes fills them arbitrarily. Here those
+    directions are aligned with the fallback pair instead. The directions that
+    source/target do determine are kept, and with N > k the result is identical
+    to procrustes_align(source, target).
+
+    Args:
+        source: (N, k) matrix
+        target: (N, k) matrix
+        fallback_source: (M, k) matrix in the same column space as source
+        fallback_target: (M, k) matrix in the same column space as target
+
+    Returns:
+        R: (k, k) orthogonal rotation matrix
+    """
+    n_rows, k = source.shape
+    if n_rows > k:
+        return procrustes_align(source, target)
+
+    for name, arr in (
+        ("source", source),
+        ("target", target),
+        ("fallback_source", fallback_source),
+        ("fallback_target", fallback_target),
+    ):
+        if np.any(~np.isfinite(arr)):
+            raise ValueError(f"NaN/Inf in Procrustes input ({name})")
+
+    def _cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        a = np.asarray(a, dtype=np.float64)
+        b = np.asarray(b, dtype=np.float64)
+        return (a - a.mean(axis=0)).T @ (b - b.mean(axis=0))
+
+    rank = n_rows - 1
+    U, _, Vt = np.linalg.svd(_cross(source, target))
+    U_free, Vt_free = U[:, rank:], Vt[rank:]
+    M_free = U_free.T @ _cross(fallback_source, fallback_target) @ Vt_free.T
+    U_fb, _, Vt_fb = np.linalg.svd(M_free)
+    R = U[:, :rank] @ Vt[:rank] + U_free @ U_fb @ Vt_fb @ Vt_free
+    return R.astype(np.float32)
+
+
 def column_sign_fix(V: np.ndarray) -> np.ndarray:
     """
     Fix sign ambiguity of SVD columns.

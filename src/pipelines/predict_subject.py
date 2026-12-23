@@ -591,6 +591,8 @@ def predict_few_shot(
         "support_strategy": support_strategy,
         "n_support_candidates": int(support_candidates.size),
         "n_support_pool": int(support_pool_rows.size),
+        "k_global": int(builder.k_global),
+        "alignment_underdetermined": bool(actual_shots <= int(builder.k_global)),
         "fine_tune": fine_tune,
         "mode": "few_shot",
     }

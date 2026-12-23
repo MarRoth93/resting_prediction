@@ -8,7 +8,11 @@ import numpy as np
 import pytest
 
 from src.alignment.rest_preprocessing import compute_rest_connectivity
-from src.alignment.utils import compute_svd_basis, procrustes_align
+from src.alignment.utils import (
+    compute_svd_basis,
+    procrustes_align,
+    procrustes_align_with_fallback,
+)
 from src.evaluation.metrics import (
     noise_ceiling_split_half,
     pattern_correlation,
@@ -85,6 +89,49 @@ class TestProcrustes:
         target = np.random.randn(100, 2).astype(np.float32)
         with pytest.raises(ValueError, match="constant"):
             procrustes_align(source, target)
+
+
+class TestProcrustesFewRows:
+    """k = 20 components; the fallback pair stands in for the REST fingerprint."""
+
+    k = 20
+
+    def _data(self, n_rows, noise=0.0, seed=0):
+        rng = np.random.RandomState(seed)
+        R_true = np.linalg.qr(rng.randn(self.k, self.k))[0]
+        source = rng.randn(n_rows, self.k)
+        target = source @ R_true + noise * rng.randn(n_rows, self.k)
+        fb_source = rng.randn(60, self.k)
+        fb_target = fb_source @ R_true + noise * rng.randn(60, self.k)
+        return source, target, fb_source, fb_target, R_true
+
+    def test_enough_rows_matches_plain_procrustes(self):
+        source, target, fb_source, fb_target, _ = self._data(self.k + 1, noise=0.5)
+        np.testing.assert_array_equal(
+            procrustes_align_with_fallback(source, target, fb_source, fb_target),
+            procrustes_align(source, target),
+        )
+
+    @pytest.mark.parametrize("n_rows", [1, 2, 10, 20])
+    def test_too_few_rows_recovers_rotation(self, n_rows):
+        source, target, fb_source, fb_target, R_true = self._data(n_rows)
+        R = procrustes_align_with_fallback(source, target, fb_source, fb_target)
+        np.testing.assert_allclose(R @ R.T, np.eye(self.k), atol=1e-5)
+        np.testing.assert_allclose(R, R_true, atol=1e-5)
+
+    def test_too_few_rows_is_stable_under_tiny_changes(self):
+        source, target, fb_source, fb_target, _ = self._data(10, noise=0.3)
+        jitter = 1e-6 * np.random.RandomState(1).randn(*source.shape)
+
+        plain = np.linalg.norm(
+            procrustes_align(source, target) - procrustes_align(source + jitter, target)
+        )
+        fixed = np.linalg.norm(
+            procrustes_align_with_fallback(source, target, fb_source, fb_target)
+            - procrustes_align_with_fallback(source + jitter, target, fb_source, fb_target)
+        )
+        assert plain > 1.0
+        assert fixed < 1e-3
 
 
 class TestConnectivity:

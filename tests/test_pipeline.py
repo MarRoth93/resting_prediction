@@ -5,6 +5,7 @@ Integration test: full pipeline with synthetic data.
 import numpy as np
 import pytest
 
+from src.alignment import shared_space
 from src.alignment.rest_preprocessing import compute_rest_connectivity
 from src.alignment.shared_space import SharedSpaceBuilder
 from src.alignment.utils import compute_svd_basis, procrustes_align
@@ -122,3 +123,34 @@ class TestFullPipelineSynthetic:
                 builder.subject_bases[sub_id],
                 atol=1e-5,
             )
+
+    def test_fewshot_uses_fingerprint_only_when_shots_are_too_few(self, three_subjects, monkeypatch):
+        """N > k keeps plain Procrustes; N <= k also draws on the REST fingerprint."""
+        subjects, k, R, N_shared, F = three_subjects
+        train = [1, 2]
+        builder = SharedSpaceBuilder(n_components=k, min_k=5)
+        builder.fit(
+            {s: subjects[s]["rest_runs"] for s in train},
+            {s: subjects[s]["Y_shared"] for s in train},
+            {s: subjects[s]["atlas_masked"] for s in train},
+            R,
+        )
+        calls = []
+        original = shared_space.procrustes_align_with_fallback
+        monkeypatch.setattr(
+            shared_space,
+            "procrustes_align_with_fallback",
+            lambda *a, **kw: calls.append(1) or original(*a, **kw),
+        )
+        new = subjects[3]
+        for n_shots, expected_calls in ((k + 1, 0), (k, 1)):
+            shots = np.arange(n_shots)
+            _, R_new = builder.align_new_subject_fewshot(
+                rest_runs=new["rest_runs"],
+                task_fmri_shared=new["Y_shared"][shots],
+                shot_indices=shots,
+                atlas_masked=new["atlas_masked"],
+                n_parcels=R,
+            )
+            np.testing.assert_allclose(R_new @ R_new.T, np.eye(k), atol=1e-4)
+            assert len(calls) == expected_calls
